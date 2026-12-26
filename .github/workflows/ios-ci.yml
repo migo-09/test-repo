@@ -7,7 +7,40 @@ on:
       - main
 
 jobs:
+  wait-for-swift-ci:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Wait until Swift CI finishes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          echo "Waiting for Swift CI on ${HEAD_SHA} so the macOS jobs do not overlap."
+          for attempt in $(seq 1 80); do
+            runs_json="$(gh api "repos/${REPO}/actions/workflows/swift-ci.yml/runs?head_sha=${HEAD_SHA}&per_page=5")"
+            status="$(
+              RUNS_JSON="${runs_json}" python3 -c '
+          import json, os
+          data = json.loads(os.environ["RUNS_JSON"])
+          runs = data.get("workflow_runs") or []
+          print((runs[0].get("status") if runs else "missing") or "missing")
+          '
+            )"
+            echo "Attempt ${attempt}: Swift CI status=${status}"
+            if [ "${status}" = "completed" ]; then
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "Swift CI did not finish in time; continuing so iOS CI can still run."
+
   build-and-test:
+    needs: wait-for-swift-ci
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
